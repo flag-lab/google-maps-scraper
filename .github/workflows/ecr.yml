@@ -1,0 +1,59 @@
+name: ECR
+
+# Fork da FlagLab: publica a imagem no ECR (sa-east-1) a cada push na main.
+# A tag é o sha do commit (o repositório do ECR tem tags imutáveis). Quem decide o que
+# roda na VPS é o docker-compose.yml do flag-lab/flaglab-backend, que fixa uma dessas tags.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ecr
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: sa-east-1
+  REPOSITORIO: flaglab/google-maps-scraper
+
+jobs:
+  imagem:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build e push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.ecr.outputs.registry }}/${{ env.REPOSITORIO }}:${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Resumo
+        run: |
+          {
+            echo "### Imagem publicada"
+            echo
+            echo "\`${{ steps.ecr.outputs.registry }}/${{ env.REPOSITORIO }}:${{ github.sha }}\`"
+            echo
+            echo "Para colocar na VPS: troque \`GMAPS_TAG\` no docker-compose.yml do flaglab-backend."
+          } >> "$GITHUB_STEP_SUMMARY"
