@@ -317,80 +317,96 @@ func clickRejectCookiesIfRequired(page scrapemate.BrowserPage) {
 	}`)
 }
 
+// placesPerBatch is how many places Google Maps adds to the results feed at a time.
+const placesPerBatch = 20
+
+// maxStalledScrolls is how many scrolls in a row without a new place mean that the results
+// feed is over.
+const maxStalledScrolls = 5
+
+// scroll rolls the results feed to the bottom until it holds maxDepth batches of places or
+// the list is over, and returns how many places it holds.
+//
+// A batch can take longer than one wait to arrive, so one scroll without new places does not
+// mean that the list is over: stopping there left many searches with only the first 20
+// places.
 func scroll(ctx context.Context,
 	page scrapemate.BrowserPage,
 	maxDepth int,
 	scrollSelector string,
 ) (int, error) {
-	expr := `async () => {
-		const el = document.querySelector("` + scrollSelector + `");
-		el.scrollTop = el.scrollHeight;
-
-		return new Promise((resolve, reject) => {
-  			setTimeout(() => {
-    		resolve(el.scrollHeight);
-  			}, %d);
-		});
-	}`
-
-	var currentScrollHeight int
-	// Scroll to the bottom of the page.
-	waitTime := 100.
-	cnt := 0
-
 	const (
-		timeout  = 500
-		maxWait2 = 2000
+		firstWait = 500 * time.Millisecond
+		maxWait   = 2 * time.Second
 	)
 
-	for i := 0; i < maxDepth; i++ {
-		cnt++
-		waitTime2 := timeout * cnt
+	places, stalled := 0, 0
+	wait, pause := firstWait, 100*time.Millisecond
 
-		if waitTime2 > timeout {
-			waitTime2 = maxWait2
-		}
-
-		// Scroll to the bottom of the page.
-		scrollHeight, err := page.Eval(fmt.Sprintf(expr, waitTime2))
+	for places < maxDepth*placesPerBatch && stalled < maxStalledScrolls {
+		count, err := scrollFeed(page, scrollSelector, wait, stalled > 0)
 		if err != nil {
-			return cnt, err
+			return places, err
 		}
 
-		// Handle both int and float64 because browser-evaluated numbers may arrive as either type.
-		var height int
-
-		switch v := scrollHeight.(type) {
-		case int:
-			height = v
-		case float64:
-			height = int(v)
-		default:
-			return cnt, fmt.Errorf("scrollHeight is not a number, got %T", scrollHeight)
+		if count > places {
+			places = count
+			stalled = 0
+		} else {
+			stalled++
 		}
 
-		if height == currentScrollHeight {
+		if ctx.Err() != nil {
 			break
 		}
 
-		currentScrollHeight = height
+		wait = maxWait
+		pause = min(pause*3/2, maxWait)
 
-		select {
-		case <-ctx.Done():
-			return currentScrollHeight, nil
-		default:
-		}
-
-		waitTime *= 1.5
-
-		if waitTime > maxWait2 {
-			waitTime = maxWait2
-		}
-
-		page.WaitForTimeout(time.Duration(waitTime) * time.Millisecond)
+		page.WaitForTimeout(pause)
 	}
 
-	return cnt, nil
+	return places, nil
+}
+
+// scrollFeed scrolls the results feed to the bottom, waits for the next batch and returns
+// how many places the feed holds. With nudge it first scrolls up a bit: a feed that is
+// already at the bottom does not ask Google for more places.
+func scrollFeed(
+	page scrapemate.BrowserPage,
+	scrollSelector string,
+	wait time.Duration,
+	nudge bool,
+) (int, error) {
+	const expr = `async ([selector, wait, nudge]) => {
+		const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+		const el = document.querySelector(selector);
+
+		if (nudge) {
+			el.scrollTop -= el.clientHeight;
+			await sleep(200);
+		}
+
+		el.scrollTop = el.scrollHeight;
+		await sleep(wait);
+
+		return el.querySelectorAll("div[jsaction]>a").length;
+	}`
+
+	result, err := page.Eval(expr, []any{scrollSelector, wait.Milliseconds(), nudge})
+	if err != nil {
+		return 0, err
+	}
+
+	// Browser-evaluated numbers may arrive as int or float64.
+	switch v := result.(type) {
+	case int:
+		return v, nil
+	case float64:
+		return int(v), nil
+	default:
+		return 0, fmt.Errorf("the number of places is not a number, got %T", result)
+	}
 }
 
 func isGoogleMapsURL(s string) bool {
