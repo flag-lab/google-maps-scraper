@@ -343,3 +343,6 @@ tool (
 	github.com/golangci/golangci-lint/v2/cmd/golangci-lint
 	golang.org/x/vuln/cmd/govulncheck
 )
+
+// FlagLab: scrapemate v1.4.0 with the inactivity fix, see FLAGLAB.md.
+replace github.com/gosom/scrapemate => ./third_party/scrapemate

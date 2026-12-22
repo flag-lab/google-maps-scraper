@@ -266,8 +266,17 @@ func (s *ScrapeMate) Start() error {
 					"speed", fmt.Sprintf("%.2f jobs/min", perMinute),
 				)
 
-				if s.exitOnInactivity && time.Now().UTC().Sub(lastActivityAt) > s.exitOnInactivityDuration {
-					err := fmt.Errorf("%w: %s", ErrInactivityTimeout, lastActivityAt.Format(time.RFC3339))
+				// FlagLab: until the first job finishes, lastActivityAt is the zero time, so a
+				// first job longer than one tick (a Google Maps list that takes more than a
+				// minute to scroll) was taken as inactivity and the whole run was lost.
+				// Until a job finishes, inactivity is counted from the start.
+				inactiveSince := lastActivityAt
+				if inactiveSince.IsZero() {
+					inactiveSince = startTime
+				}
+
+				if s.exitOnInactivity && time.Now().UTC().Sub(inactiveSince) > s.exitOnInactivityDuration {
+					err := fmt.Errorf("%w: %s", ErrInactivityTimeout, inactiveSince.Format(time.RFC3339))
 
 					s.log.Info("exiting because of inactivity", "error", err)
 					s.cancelFn(err)
